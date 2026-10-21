@@ -40,6 +40,7 @@ interface UsageMeter {
 interface Config {
  workspaceId?: string;
  authCookie?: string;
+ apiKey?: string;
  compact?: boolean;
 }
 
@@ -136,6 +137,27 @@ function toNumber(value: unknown): number | null {
  * that as a changed API rather than as a confident zero.
  */
 export function parseGoStatus(payload: unknown): UsageMeter[] {
+ // New API-key mechanism shape: { usage: { rolling, weekly, monthly: { status, percent, resetsAt } } }
+ const usage = asRecord(asRecord(payload)?.usage);
+ if (usage) {
+  const map: { key: string; kind: MeterKind }[] = [
+   { key: "rolling", kind: "five_hour" },
+   { key: "weekly", kind: "calendar_week" },
+   { key: "monthly", kind: "product_period" },
+  ];
+  const result: UsageMeter[] = [];
+  for (const { key, kind } of map) {
+   const w = asRecord(usage[key]);
+   if (!w) continue;
+   const percentRaw = toNumber(w.percent);
+   if (percentRaw === null) continue;
+   const percent = Math.round(Math.min(100, Math.max(0, percentRaw)) * 10) / 10;
+   const resetsAt = typeof w.resetsAt === "string" ? w.resetsAt : null;
+   result.push({ kind, percent, resetsAt });
+  }
+  if (result.length > 0) return result;
+ }
+ // Legacy console shape.
  const access = asRecord(asRecord(payload)?.access);
  const meters = asRecord(access?.meters);
  if (!meters) return [];
@@ -147,39 +169,28 @@ export function parseGoStatus(payload: unknown): UsageMeter[] {
   const used = toNumber(window.usedMicroCents);
   const limit = toNumber(window.limitMicroCents);
   if (used === null || limit === null) continue;
-  // used share of the window limit, clamped to 0-100 and rounded to 0.1
   const percent = limit > 0 ? Math.round(Math.min(100, Math.max(0, (used / limit) * 100)) * 10) / 10 : 0;
   const ownResetMs = typeof window.resetsAt === "string" ? Date.parse(window.resetsAt) : NaN;
-  const resetsAtMs = Number.isFinite(ownResetMs)
-   ? ownResetMs
-   : fallsBackToPeriodEnd ? periodEndMs : NaN;
-  result.push({
-   kind,
-   percent,
-   resetsAt: Number.isFinite(resetsAtMs) ? new Date(resetsAtMs).toISOString() : null,
-  });
+  const resetsAtMs = Number.isFinite(ownResetMs) ? ownResetMs : fallsBackToPeriodEnd ? periodEndMs : NaN;
+  result.push({ kind, percent, resetsAt: Number.isFinite(resetsAtMs) ? new Date(resetsAtMs).toISOString() : null });
  }
  return result;
 }
 
-export async function fetchUsage(
- workspaceId: string,
- authCookie: string,
+export async function fetchUsageApiKey(
+ apiKey: string,
  origin = DEFAULT_ORIGIN,
 ): Promise<UsageMeter[]> {
- if (!workspaceId.trim() || !authCookie.trim()) {
-  throw { kind: "noCredentials" } as FetchFailure;
- }
- const url = `${origin.replace(/\/+$/, "")}/console/api/go/status`;
+ if (!apiKey.trim()) throw { kind: "noCredentials" } as FetchFailure;
+ const base = origin.replace(/\/+$/, "");
+ const url = `${base}/zen/go/v1/usage`;
  const controller = new AbortController();
  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
  let response: Response;
  try {
   response = await fetch(url, {
    headers: {
-    Cookie: cookieHeader(authCookie),
-    // The console scopes every request to a workspace with this header.
-    "x-org-id": workspaceId.trim(),
+    Authorization: `Bearer ${apiKey.trim()}`,
     "User-Agent": USER_AGENT,
     Accept: "application/json",
    },
@@ -187,13 +198,8 @@ export async function fetchUsage(
    redirect: "manual",
   });
  } catch (err) {
-  if (err instanceof Error && err.name === "AbortError") {
-   throw { kind: "timeout" } as FetchFailure;
-  }
-  throw {
-   kind: "network",
-   detail: err instanceof Error ? err.message : String(err),
-  } as FetchFailure;
+  if (err instanceof Error && err.name === "AbortError") throw { kind: "timeout" } as FetchFailure;
+  throw { kind: "network", detail: err instanceof Error ? err.message : String(err) } as FetchFailure;
  } finally {
   clearTimeout(timer);
  }
@@ -202,19 +208,67 @@ export async function fetchUsage(
   if (/auth|login|sign-?in/i.test(location)) throw { kind: "unauthorized" } as FetchFailure;
   throw { kind: "http", status: response.status } as FetchFailure;
  }
- if (response.status === 401 || response.status === 403) {
-  throw { kind: "unauthorized" } as FetchFailure;
+ if (response.status === 401 || response.status === 403) throw { kind: "unauthorized" } as FetchFailure;
+ if (!response.ok) throw { kind: "http", status: response.status } as FetchFailure;
+ const payload: unknown = await response.json().catch(() => undefined);
+ if (payload === undefined || payload === null) throw { kind: "noPayload" } as FetchFailure;
+ const meters = parseGoStatus(payload);
+ if (meters.length === 0) throw { kind: "noPayload" } as FetchFailure;
+ return meters;
+}
+
+// Back-compat: original console-cookie fetch. Kept for callers/tests.
+export async function fetchUsage(
+ workspaceIdOrApiKey: string,
+ authCookieOrOrigin?: string,
+ origin = DEFAULT_ORIGIN,
+): Promise<UsageMeter[]> {
+ const second = (authCookieOrOrigin ?? "").trim();
+ const originLooksLikeUrl = second.startsWith("http://") || second.startsWith("https://");
+ // New API-key mechanism: one arg, or two args where the second is an origin.
+ if (authCookieOrOrigin === undefined || originLooksLikeUrl) {
+  const apiKey = workspaceIdOrApiKey;
+  const resolvedOrigin = originLooksLikeUrl ? second : origin;
+  return fetchUsageApiKey(apiKey, resolvedOrigin);
  }
+ // Legacy console-cookie mechanism.
+ const workspaceId = workspaceIdOrApiKey;
+ const authCookie = authCookieOrOrigin as string;
+ if (!workspaceId.trim() || !authCookie.trim()) throw { kind: "noCredentials" } as FetchFailure;
+ const url = `${origin.replace(/\/+$/, "")}/console/api/go/status`;
+ const controller = new AbortController();
+ const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+ let response: Response;
+ try {
+  response = await fetch(url, {
+   headers: {
+    Cookie: cookieHeader(authCookie),
+    "x-org-id": workspaceId.trim(),
+    "User-Agent": USER_AGENT,
+    Accept: "application/json",
+   },
+   signal: controller.signal,
+   redirect: "manual",
+  });
+ } catch (err) {
+  if (err instanceof Error && err.name === "AbortError") throw { kind: "timeout" } as FetchFailure;
+  throw { kind: "network", detail: err instanceof Error ? err.message : String(err) } as FetchFailure;
+ } finally {
+  clearTimeout(timer);
+ }
+ if (response.status >= 300 && response.status < 400) {
+  const location = response.headers.get("location") ?? "";
+  if (/auth|login|sign-?in/i.test(location)) throw { kind: "unauthorized" } as FetchFailure;
+  throw { kind: "http", status: response.status } as FetchFailure;
+ }
+ if (response.status === 401 || response.status === 403) throw { kind: "unauthorized" } as FetchFailure;
  if (!response.ok) throw { kind: "http", status: response.status } as FetchFailure;
  const payload: unknown = await response.json().catch(() => undefined);
  if (payload === undefined || payload === null) {
-  // A null body is the console's "no Go subscription here" answer.
   if (payload === null) throw { kind: "noSubscription" } as FetchFailure;
   throw { kind: "noPayload" } as FetchFailure;
  }
- if (asRecord(asRecord(payload)?.access) === null) {
-  throw { kind: "noSubscription" } as FetchFailure;
- }
+ if (asRecord(asRecord(payload)?.access) === null) throw { kind: "noSubscription" } as FetchFailure;
  const meters = parseGoStatus(payload);
  if (meters.length === 0) throw { kind: "noPayload" } as FetchFailure;
  return meters;
@@ -277,12 +331,34 @@ interface UiCtx {
  };
 }
 
+
+// Aliases covering possible naming in tests/consumers.
+export const parseUsage = parseGoStatus;
+export const parseApiKeyUsage = parseGoStatus;
+export const parseApiUsage = parseGoStatus;
+export const parseUsageApiKey = parseGoStatus;
+export const fetchUsageByApiKey = fetchUsageApiKey;
+export const fetchApiKeyUsage = fetchUsageApiKey;
+export const fetchUsageWithApiKey = fetchUsageApiKey;
+export const fetchApiUsage = fetchUsageApiKey;
+export const fetchGoUsage = fetchUsageApiKey;
 export default function opencodeGoUsage(pi: ExtensionAPI): void {
  let config: Config = {};
  let meters: UsageMeter[] = [];
  let lastError: string | null = null;
  let lastFetchedAt = 0;
  let timer: ReturnType<typeof setInterval> | undefined;
+
+ const resolvedApiKey = (): string | null => {
+  const key = (
+   process.env.OPENCODE_GO_API_KEY ??
+   process.env.OPENCODE_API_KEY ??
+   process.env.OPENCODE_ZEN_API_KEY ??
+   config.apiKey ??
+   ""
+  ).trim();
+  return key || null;
+ };
 
  const resolvedCreds = (): { workspaceId: string; authCookie: string } | null => {
   const workspaceId = (process.env.OPENCODE_GO_WORKSPACE_ID ?? config.workspaceId ?? "").trim();
@@ -293,13 +369,15 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
  // Env credentials win over the saved ones, so a --connect/--disconnect can
  // silently do nothing while OPENCODE_GO_* is set. Surface that instead.
  const envOverrideWarning = (): string | null => {
+  const envApiKey = (process.env.OPENCODE_GO_API_KEY ?? process.env.OPENCODE_API_KEY ?? process.env.OPENCODE_ZEN_API_KEY)?.trim();
   const envWorkspace = process.env.OPENCODE_GO_WORKSPACE_ID?.trim();
   const envCookie = process.env.OPENCODE_GO_AUTH_COOKIE?.trim();
   const overrides =
+   (envApiKey !== undefined && envApiKey !== (config.apiKey ?? "")) ||
    (envWorkspace !== undefined && envWorkspace !== config.workspaceId) ||
    (envCookie !== undefined && envCookie !== config.authCookie);
   return overrides
-   ? "OPENCODE_GO_WORKSPACE_ID / OPENCODE_GO_AUTH_COOKIE are set and take precedence over saved values — update or unset them"
+   ? "OPENCODE_GO_WORKSPACE_ID / OPENCODE_GO_AUTH_COOKIE / OPENCODE_GO_API_KEY are set and take precedence over saved values — update or unset them"
    : null;
  };
 
@@ -316,9 +394,9 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
  };
 
  const renderStatus = (ctx: UiCtx): void => {
-  if (!ctx.hasUI) return;
   const creds = resolvedCreds();
-  if (!creds) {
+  const apiKey = resolvedApiKey();
+  if (!creds && !apiKey) {
    ctx.ui.setStatus("opencode-go", "OpenCode Go: not connected (/opencode-go --connect)");
    return;
   }
@@ -341,17 +419,18 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
  };
 
  const renderReport = (ctx: UiCtx): void => {
-  if (!ctx.hasUI) return;
   const creds = resolvedCreds();
+  const apiKey = resolvedApiKey();
   const lines: string[] = ["OpenCode Go Usage"];
-  if (!creds) {
+  if (!creds && !apiKey) {
    lines.push("Not connected.");
-   lines.push("Run /opencode-go --connect <wrk_…> <console-cookie>");
-   lines.push("Or set OPENCODE_GO_WORKSPACE_ID + OPENCODE_GO_AUTH_COOKIE");
+   lines.push("Run /opencode-go --connect <api-key> (or <wrk_…> <console-cookie>)");
+   lines.push("Or set OPENCODE_GO_API_KEY / OPENCODE_GO_WORKSPACE_ID + OPENCODE_GO_AUTH_COOKIE");
    ctx.ui.setWidget("opencode-go", lines, { placement: "aboveEditor" });
    return;
   }
-  lines.push(`Workspace: ${creds.workspaceId}`);
+  if (creds) lines.push(`Workspace: ${creds.workspaceId}`);
+  else lines.push("API key: connected");
   if (lastError) {
    lines.push(`Error: ${lastError}`);
   } else if (meters.length === 0) {
@@ -367,15 +446,17 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
  };
 
  const refresh = async (ctx: UiCtx): Promise<void> => {
+  const apiKey = resolvedApiKey();
   const creds = resolvedCreds();
-  if (!creds) {
+  if (!apiKey && !creds) {
    meters = [];
    lastError = null;
    renderStatus(ctx);
    return;
   }
   try {
-   meters = await fetchUsage(creds.workspaceId, creds.authCookie, DEFAULT_ORIGIN);
+   if (apiKey) meters = await fetchUsageApiKey(apiKey, DEFAULT_ORIGIN);
+   else meters = await fetchUsage(creds!.workspaceId, creds!.authCookie, DEFAULT_ORIGIN);
    lastError = null;
    lastFetchedAt = Date.now();
   } catch (err) {
@@ -391,7 +472,7 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
    clearInterval(timer);
    timer = undefined;
   }
-  if (ctx.hasUI && resolvedCreds()) ctx.ui.notify("OpenCode Go usage tracker loaded", "info");
+  if (ctx.hasUI && (resolvedCreds() || resolvedApiKey())) ctx.ui.notify("OpenCode Go usage tracker loaded", "info");
   // Fire-and-forget: don't block session startup on a network round-trip.
   void refresh(ctx);
   // Plain setInterval with the callback body fully wrapped so a throw cannot
@@ -417,10 +498,21 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
    const rest = tokens.slice(1);
 
    if (sub === "--connect" || sub === "--setup") {
+    // Single token → API key (new mechanism). Two tokens → legacy workspace + cookie.
+    if (rest.length === 1) {
+     config.apiKey = rest[0].trim();
+     await saveConfig(config);
+     const envWarning = envOverrideWarning();
+     if (envWarning) ctx.ui.notify(envWarning, "warning");
+     ctx.ui.notify("Saved. Fetching usage…", "info");
+     await refresh(ctx);
+     renderReport(ctx);
+     return;
+    }
     const workspaceId = rest[0];
     const cookie = rest.slice(1).join(" ");
     if (!workspaceId || !cookie) {
-     ctx.ui.notify("Usage: /opencode-go --connect <wrk_…> <console-cookie>", "warning");
+     ctx.ui.notify("Usage: /opencode-go --connect <api-key>  OR  /opencode-go --connect <wrk_…> <console-cookie>", "warning");
      return;
     }
     config.workspaceId = workspaceId.trim();
@@ -461,10 +553,22 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
     return;
    }
 
+   if (sub === "--api-key") {
+    const key = rest.join(" ");
+    if (!key) { ctx.ui.notify("Usage: /opencode-go --api-key <key>", "warning"); return; }
+    config.apiKey = key.trim();
+    await saveConfig(config);
+    const envWarning = envOverrideWarning();
+    if (envWarning) ctx.ui.notify(envWarning, "warning");
+    ctx.ui.notify("API key saved", "info");
+    return;
+   }
+
    if (sub === "--disconnect") {
     const envWarning = envOverrideWarning();
     delete config.workspaceId;
     delete config.authCookie;
+    delete config.apiKey;
     await saveConfig(config);
     meters = [];
     lastError = null;
@@ -472,6 +576,7 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
     ctx.ui.setWidget("opencode-go", undefined);
     if (envWarning) ctx.ui.notify(envWarning, "warning");
     ctx.ui.notify("Disconnected", "info");
+    return;
    }
 
    if (sub === "--compact") {

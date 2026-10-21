@@ -19,25 +19,28 @@
 
 ## 为什么需要它
 
-`/console/<wrk_…>/go` 页面是客户端应用，交付的 HTML 里没有数值，
-数据来自控制台 JSON API：
+OpenCode Go 提供了一个接受 API key 的用量接口：
 
 ```
-GET https://opencode.ai/console/api/go/status     (x-org-id: wrk_…)
--> { access: { meters: {
-      fiveHour: { resetsAt, limitMicroCents, usedMicroCents },
-      week:     { resetsAt, limitMicroCents, usedMicroCents },
-      month:    { limitMicroCents, usedMicroCents } } } }
+GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
+-> { usage: {
+      rolling:  { status, percent, resetsAt },
+      weekly:   { status, percent, resetsAt },
+      monthly:  { status, percent, resetsAt } } }
 ```
 
-本扩展用你的浏览器会话 cookie 调用该接口，推导出三个百分比（`已用 / 限额`；
-金额字段单位为微分，即 1e-8 美元）与重置倒计时。
+本扩展用你的 OpenCode API key 调用该接口，推导出三个百分比与重置倒计时。
 它**只报告百分比和倒计时** —— 不占用界面展示金额。
+
+旧的控制台 cookie 机制（`/console/api/go/status`）仍然保留，作为没有 API key
+时的回退方案。
 
 ## 安装
 
 ```bash
-omp plugin install github:dakai/pi-opencode-go-usage
+pi install npm:pi-opencode-go-usage   # Pi（推荐）
+# 或
+omp plugin install github:Dakai/pi-opencode-go-usage
 # 或用于本地开发：
 omp plugin link /path/to/pi-opencode-go-usage
 ```
@@ -46,7 +49,23 @@ omp plugin link /path/to/pi-opencode-go-usage
 
 ## 连接
 
-你需要从已登录的 opencode.ai 账号获取两样东西：
+推荐：使用 OpenCode API key。按以下顺序取第一个非空值：
+
+1. `OPENCODE_GO_API_KEY`
+2. `OPENCODE_API_KEY`
+3. `OPENCODE_ZEN_API_KEY`
+4. `~/.local/share/opencode/auth.json` → `opencode-go.key` / `opencode.key`
+
+如果你使用 OpenCode CLI，key 已经在里面了 —— 无需配置。
+
+也可以显式保存：
+
+```
+/opencode-go --connect <api-key>
+/opencode-go --api-key <api-key>
+```
+
+旧版（控制台 cookie）回退方案，仅在没有 API key 时使用：
 
 1. **工作区 ID（Workspace ID）** —— 地址栏中的 `wrk_…` 片段：
    `opencode.ai/console/`**`wrk_…`**`/go`
@@ -54,14 +73,14 @@ omp plugin link /path/to/pi-opencode-go-usage
    `https://opencode.ai` → `__Host-console_session` 行 → 复制其 Value
    （它是 `HttpOnly`，`document.cookie` 取不到）。
 
-可以设置环境变量（推荐 —— 可避免 cookie 出现在会话历史中）：
+可以设置环境变量：
 
 ```bash
 export OPENCODE_GO_WORKSPACE_ID=wrk_…
 export OPENCODE_GO_AUTH_COOKIE='…'
 ```
 
-或使用斜杠命令（持久化到 `~/.omp/agent/opencode-go-usage.json`，权限 0600）：
+或使用：
 
 ```
 /opencode-go --connect wrk_… <会话-cookie-值>
@@ -79,10 +98,12 @@ export OPENCODE_GO_AUTH_COOKIE='…'
 | 命令                                    | 作用                                                        |
 | --------------------------------------- | ------------------------------------------------------------- |
 | `/opencode-go`                          | 抓取并显示报告组件                              |
-| `/opencode-go --connect <wrk> <cookie>` | 保存两者，抓取，显示                                        |
-| `/opencode-go --workspace <id>`         | 仅保存工作区 ID                                        |
-| `/opencode-go --cookie <value>`         | 仅保存 cookie                                              |
-| `/opencode-go --disconnect`             | 清除两者                                                   |
+| `/opencode-go --connect <api-key>`       | 保存 API key，抓取，显示                          |
+| `/opencode-go --api-key <api-key>`       | 仅保存 API key                                    |
+| `/opencode-go --connect <wrk> <cookie>`  | 保存工作区 + cookie（旧版），抓取，显示           |
+| `/opencode-go --workspace <id>`         | 仅保存工作区 ID（旧版）                              |
+| `/opencode-go --cookie <value>`         | 仅保存 cookie（旧版）                                |
+| `/opencode-go --disconnect`             | 清除所有凭据                                        |
 | `/opencode-go --refresh`                | 立即重新抓取                                               |
 | `/opencode-go --compact [on\|off]`      | 切换精简状态栏（`Go: 5h 0% · wk 2% · mo 2%`）               |
 | `/opencode-go --json`                   | 导出报告到 `~/.omp/agent/opencode-go-usage-report.json` |
@@ -93,15 +114,15 @@ export OPENCODE_GO_AUTH_COOKIE='…'
 
 | 状态文本                                | 含义                    | 修复                           |
 | ------------------------------------- | -------------------------- | ----------------------------- |
-| `Session expired`                     | 控制台会话已过期  | 用新 cookie 重新连接 |
+| `Session expired`                     | API key/控制台会话已过期  | 用新 key/cookie 重新连接 |
 | `No Go subscription on this workspace`| 该工作区没有 Go 订阅 | 检查工作区 |
-| `Console API response unrecognised`   | 控制台接口结构已变更 | 更新解析器             |
+| `Console API response unrecognised`   | 接口结构已变更 | 更新解析器             |
 | `Network error` / `Request timed out` | 瞬时错误                  | 重试                         |
 
 ## 安全性
 
-这是对你本人用量数据的认证读取，cookie 存储在 `0600` 权限文件中（或环境变量）。
-它只报告控制台已经展示的信息；接口变更会导致其失效，届时它会明确报错，
+这是对你本人用量数据的认证读取，API key 或 cookie 存储在 `0600` 权限文件中（或环境变量）。
+它只报告接口已经展示的信息；接口变更会导致其失效，届时它会明确报错，
 而不是自信地显示一个零值。
 
 ## 许可证

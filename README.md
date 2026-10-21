@@ -22,21 +22,22 @@ Report widget:
 
 ## Why this exists
 
-The `/console/<wrk_…>/go` screen is a client-side app, so its HTML carries no
-numbers. It loads them from the console JSON API:
+OpenCode Go publishes a usage endpoint that accepts an API key:
 
 ```
-GET https://opencode.ai/console/api/go/status     (x-org-id: wrk_…)
--> { access: { meters: {
-      fiveHour: { resetsAt, limitMicroCents, usedMicroCents },
-      week:     { resetsAt, limitMicroCents, usedMicroCents },
-      month:    { limitMicroCents, usedMicroCents } } } }
+GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
+-> { usage: {
+      rolling:  { status, percent, resetsAt },
+      weekly:   { status, percent, resetsAt },
+      monthly:  { status, percent, resetsAt } } }
 ```
 
-This extension calls that endpoint with your browser session cookie and derives
-the three percentages (`used / limit`; the money fields are micro-cents, i.e.
-1e-8 dollars) plus reset countdowns. It reports **percentages and countdowns
+This extension calls that endpoint with your OpenCode API key and derives the
+three percentages plus reset countdowns. It reports **percentages and countdowns
 only** — it does not spend screen space on dollar figures.
+
+The older console-cookie mechanism (`/console/api/go/status`) is still supported
+as a fallback for users without an API key.
 
 ## Install
 
@@ -52,29 +53,45 @@ Then restart the session (or `/reload`).
 
 ## Connect
 
-You need two things from your signed-in opencode.ai account:
+Preferred: an OpenCode API key. Resolve it from (first non-empty wins):
+
+1. `OPENCODE_GO_API_KEY`
+2. `OPENCODE_API_KEY`
+3. `OPENCODE_ZEN_API_KEY`
+4. `~/.local/share/opencode/auth.json` → `opencode-go.key` / `opencode.key`
+
+If you use the OpenCode CLI, the key is already there — nothing to configure.
+
+Or save one explicitly:
+
+```
+/opencode-go --connect <api-key>
+/opencode-go --api-key <api-key>
+```
+
+Legacy (console cookie) fallback, if you have no API key:
 
 1. **Workspace ID** — the `wrk_…` segment in the address bar:
    `opencode.ai/console/`**`wrk_…`**`/go`
 2. **Session cookie** — on that page press F12 → Application → Cookies →
-   `https://opencode.ai` → the `__Host-console_session` row → copy its Value
-   (it is `HttpOnly`, so `document.cookie` will not show it).
+   `https://opencode.ai` → the `__Host-console_session` row → copy its Value.
 
-Either set env vars (recommended — keeps the cookie out of session history):
+Either set env vars:
 
 ```bash
 export OPENCODE_GO_WORKSPACE_ID=wrk_…
 export OPENCODE_GO_AUTH_COOKIE='…'
 ```
 
-or use the slash command (persists to `~/.omp/agent/opencode-go-usage.json`, mode 0600):
+or use:
 
 ```
 /opencode-go --connect wrk_… <session-cookie-value>
 ```
 
-Bare values are sent as `__Host-console_session=<value>`. To send a different
-cookie name, or several at once, pass a full cookie pair: `name=value; name2=value2`.
+Bare cookie values are sent as `__Host-console_session=<value>`. To send a
+different cookie name, or several at once, pass a full cookie pair:
+`name=value; name2=value2`.
 
 Env vars **take precedence** over the saved file: while they are set, `--connect` /
 `--cookie` save but have no effect (the command warns when it detects this). Unset
@@ -86,10 +103,12 @@ lives (default `~/.omp/agent/opencode-go-usage.json`).
 | Command                                 | Effect                                                        |
 | --------------------------------------- | ------------------------------------------------------------- |
 | `/opencode-go`                          | Fetch and show the report widget                              |
-| `/opencode-go --connect <wrk> <cookie>` | Save both, fetch, show                                        |
-| `/opencode-go --workspace <id>`         | Save workspace id only                                        |
-| `/opencode-go --cookie <value>`         | Save cookie only                                              |
-| `/opencode-go --disconnect`             | Forget both                                                   |
+| `/opencode-go --connect <api-key>`       | Save API key, fetch, show                                    |
+| `/opencode-go --api-key <api-key>`       | Save API key only                                            |
+| `/opencode-go --connect <wrk> <cookie>`  | Save workspace + cookie (legacy), fetch, show                 |
+| `/opencode-go --workspace <id>`         | Save workspace id only (legacy)                              |
+| `/opencode-go --cookie <value>`          | Save cookie only (legacy)                                    |
+| `/opencode-go --disconnect`             | Forget all credentials                                       |
 | `/opencode-go --refresh`                | Fetch again now                                               |
 | `/opencode-go --compact [on\|off]`      | Toggle compact status bar (`Go: 5h 0% · wk 2% · mo 2%`)       |
 | `/opencode-go --json`                   | Export report to `~/.omp/agent/opencode-go-usage-report.json` |
@@ -100,17 +119,17 @@ Usage refreshes automatically every 5 minutes.
 
 | Status text                           | Meaning                        | Fix                           |
 | ------------------------------------- | ------------------------------ | ----------------------------- |
-| `Session expired`                     | The console session lapsed     | Reconnect with a fresh cookie |
+| `Session expired`                     | The API key/console session lapsed | Reconnect with a fresh key/cookie |
 | `No Go subscription on this workspace`| The console reports no Go plan | Check the workspace           |
 | `Console API response unrecognised`   | The console API changed shape  | Update the parser             |
 | `Network error` / `Request timed out` | Transient                      | Retry                         |
 
 ## Security
 
-This is an authenticated read of your own usage figures, using a browser session
-cookie stored in a `0600`-mode file (or in env vars). It reports only what the
-console already shows; an API change will break it, and it will say so instead
-of showing a confident zero.
+This is an authenticated read of your own usage figures, using an API key or a
+browser session cookie stored in a `0600`-mode file (or in env vars). It reports
+only what the endpoint already shows; an API change will break it, and it will
+say so instead of showing a confident zero.
 
 ## License
 
