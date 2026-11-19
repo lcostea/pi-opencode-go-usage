@@ -6,14 +6,14 @@
 ![显示 OpenCode Go 用量的状态栏](assets/pi-opencode-go-usage.png)
 
 ```
-状态栏：  Go 5h 62% · wk 31% · mo 44%
+状态栏：  Go 5h 62% · wk 31% · mo 44%（12d 0h / ~15d left）
 
 报告组件：
   OpenCode Go Usage
   Workspace: wrk_xxxxxxxxxxxxxxxxxxxxxxxx
   Rolling 5h ██████░░░░  62% · 1h 12m
   Weekly     ███░░░░░░░  31% · 3d 4h
-  Monthly    ████░░░░░░  44% · 12d 0h
+  Monthly    ████░░░░░░  44% · 12d 0h / ~15d left
   Updated 2:32:05 PM  （时间格式随你的区域设置而定）
 ```
 
@@ -30,7 +30,11 @@ GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
 ```
 
 本扩展用你的 OpenCode API key 调用该接口，推导出三个百分比与重置倒计时。
-它**只报告百分比和倒计时** —— 不占用界面展示金额。
+它**只报告百分比、倒计时，以及每月额度的剩余天数估算** —— 不占用界面展示金额。
+
+每月额度会在倒计时后用 `/` 附上按当前平均速度估算的可用天数，例如
+`12d 0h / ~15d left`：按目前速度，额度大约还能用 15 天。
+用 `/opencode-go --estimate off` 可隐藏。
 
 旧的控制台 cookie 机制（`/console/api/go/status`）仍然保留，作为没有 API key
 时的回退方案。
@@ -106,6 +110,7 @@ export OPENCODE_GO_AUTH_COOKIE='…'
 | `/opencode-go --disconnect`             | 清除所有凭据                                        |
 | `/opencode-go --refresh`                | 立即重新抓取                                               |
 | `/opencode-go --compact [on\|off]`      | 切换精简状态栏（`Go: 5h 0% · wk 2% · mo 2%`）               |
+| `/opencode-go --estimate [on\|off]`     | 显示/隐藏每月额度剩余天数估算                        |
 | `/opencode-go --json`                   | 导出报告到 `~/.omp/agent/opencode-go-usage-report.json` |
 
 用量每 5 分钟自动刷新一次。

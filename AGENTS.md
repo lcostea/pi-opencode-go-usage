@@ -17,7 +17,10 @@ GET https://opencode.ai/zen/go/v1/usage      header: Authorization: Bearer <api-
 
 The extension calls that endpoint and maps `rolling` / `weekly` / `monthly` to the
 three `UsageMeter`s (`five_hour` / `calendar_week` / `product_period`), reporting
-percentages and reset countdowns only.
+percentages and reset countdowns plus, for the monthly meter, an estimated number
+of days of quota left at the average pace of the period (`daysLeftEstimate`,
+derived from the percent used against the calendar month ending at `resetsAt`).
+`/opencode-go --estimate off` hides that estimate.
 
 The legacy console API is still supported as a fallback:
 
@@ -57,8 +60,9 @@ from `~/.omp/plugins/node_modules` when omp loads the plugin.
 
 - Single extension file; no build, no runtime deps. Bun globals (`fetch`, `setInterval`,
   `AbortController`) and `node:*` builtins only.
-- Pure logic (`parseGoStatus`, `fetchUsageApiKey`, `fetchUsage`, `bar`, `countdown`) is
-  exported from the extension module so tests import it without running the factory.
+- Pure logic (`parseGoStatus`, `fetchUsageApiKey`, `fetchUsage`, `bar`, `countdown`,
+  `daysLeftEstimate`) is exported from the extension module so tests import it
+  without running the factory.
 - Credentials, preferred: API key from `OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`,
   `OPENCODE_ZEN_API_KEY`, or `~/.local/share/opencode/auth.json` (`opencode-go.key` /
   `opencode.key`). Legacy fallback: `OPENCODE_GO_WORKSPACE_ID` +

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bar, countdown, fetchUsage, parseGoStatus } from "../extensions/opencode-go-usage";
+import { bar, countdown, daysLeftEstimate, fetchUsage, formatDaysLeft, parseGoStatus } from "../extensions/opencode-go-usage";
 import opencodeGoUsage from "../extensions/opencode-go-usage";
 
 // Shape of GET /console/api/go/status: micro-cents are bigints, so they arrive
@@ -126,6 +126,80 @@ test("bar", () => {
   expect(bar(0, 10)).toBe("░░░░░░░░░░");
   expect(bar(100, 10)).toBe("██████████");
   expect(bar(150, 10)).toBe("██████████");
+});
+
+test("daysLeftEstimate extrapolates the monthly pace", () => {
+  const end = "2026-09-21T00:00:00Z";
+  const start = Date.parse("2026-08-21T00:00:00Z");
+  // 44 % used after 12 of 31 days leaves ~15 more days of quota at that pace.
+  const now = start + 12 * 86_400_000;
+  expect(daysLeftEstimate(44, end, now)).toBeCloseTo((56 * 12) / 44, 6);
+  // A period ending on the 31st clamps back to the shorter month's last day.
+  const clamped = daysLeftEstimate(44, "2026-03-31T12:00:00Z", Date.parse("2026-03-15T12:00:00Z"));
+  expect(clamped).toBeCloseTo((56 * 15) / 44, 6);
+  // Nothing to extrapolate from.
+  expect(daysLeftEstimate(0, end, now)).toBeNull();
+  expect(daysLeftEstimate(44, null, now)).toBeNull();
+  expect(daysLeftEstimate(44, "not-a-date", now)).toBeNull();
+  expect(daysLeftEstimate(44, end, Date.parse(end))).toBeNull();
+  // Fully used up.
+  expect(daysLeftEstimate(100, end, now)).toBe(0);
+});
+
+test("formatDaysLeft stays short", () => {
+  expect(formatDaysLeft(18.4)).toBe("~18d left");
+  expect(formatDaysLeft(0.4)).toBe("<1d left");
+  expect(formatDaysLeft(0)).toBe("quota used up");
+});
+
+test("monthly status gets a pace estimate after the reset date, hideable", async () => {
+  const realFetch = globalThis.fetch;
+  const dir = await mkdtemp(join(tmpdir(), "opencode-go-usage-test-"));
+  process.env.OPENCODE_GO_CONFIG_PATH = join(dir, "opencode-go-usage.json");
+  process.env.OPENCODE_API_KEY = "sk-test";
+  const iso = (ms: number) => new Date(Date.now() + ms).toISOString();
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        usage: {
+          rolling: { percent: 10, resetsAt: iso(3_600_000) },
+          weekly: { percent: 20, resetsAt: iso(86_400_000) },
+          monthly: { percent: 50, resetsAt: iso(15 * 86_400_000) },
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as unknown as typeof fetch;
+  const { pi, state } = mockPi();
+  opencodeGoUsage(pi as never);
+  const statuses: Array<string | undefined> = [];
+  const ctx = {
+    hasUI: true,
+    ui: {
+      setStatus: (_k: string, t?: string) => statuses.push(t),
+      setWidget: () => { },
+      notify: () => { },
+    },
+  };
+  const run = (args: string) =>
+    (state.command!.options.handler as (a: string, c: unknown) => Promise<void>)(args, ctx);
+  try {
+    await run("");
+    // "mo 50% (15d 0h / ~15d left)" — only the monthly meter is extrapolated.
+    expect(statuses.at(-1)).toMatch(/mo 50% \(\d+d \d+h \/ ~\d+d left\)/);
+    expect(statuses.at(-1)).not.toMatch(/wk 20% \([^)]*left/);
+
+    await run("--estimate off");
+    expect(statuses.at(-1)).toMatch(/mo 50% \(\d+d \d+h\)/);
+    expect(statuses.at(-1)).not.toContain("left");
+    expect(JSON.parse(await readFile(process.env.OPENCODE_GO_CONFIG_PATH!, "utf8")).showEstimate).toBe(false);
+
+    await run("--estimate on");
+    expect(statuses.at(-1)).toContain("left");
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.OPENCODE_GO_CONFIG_PATH;
+    delete process.env.OPENCODE_API_KEY;
+  }
 });
 
 function mockPi() {

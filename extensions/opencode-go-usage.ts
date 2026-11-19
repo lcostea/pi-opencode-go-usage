@@ -42,6 +42,8 @@ interface Config {
  authCookie?: string;
  apiKey?: string;
  compact?: boolean;
+ /** Monthly pace estimate after the reset countdown. Shown unless false. */
+ showEstimate?: boolean;
 }
 
 type FetchFailure =
@@ -299,6 +301,40 @@ export function countdown(resetsAt: string | null, now = Date.now()): string | n
  return `${minutes}m`;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * Days the monthly quota will last at the pace so far. The period covers one
+ * calendar month ending at `resetsAt`, so it started the same instant a month
+ * earlier. Returns null when there is no pace to extrapolate (no reset, 0 %
+ * used, period already over) and 0 once the quota is used up.
+ */
+export function daysLeftEstimate(
+ percent: number,
+ resetsAt: string | null,
+ now = Date.now(),
+): number | null {
+ if (!resetsAt || percent <= 0) return null;
+ const end = Date.parse(resetsAt);
+ if (!Number.isFinite(end) || now >= end) return null;
+ if (percent >= 100) return 0;
+ const start = new Date(end);
+ const day = start.getUTCDate();
+ start.setUTCMonth(start.getUTCMonth() - 1);
+ // A 31st end ("31 Feb") overflows into March; clamp back to the month end.
+ if (start.getUTCDate() !== day) start.setUTCDate(0);
+ const elapsedDays = (now - start.getTime()) / DAY_MS;
+ if (!(elapsedDays > 0)) return null;
+ return ((100 - percent) * elapsedDays) / percent;
+}
+
+/** `~18d left` / `<1d left` / `quota used up` — short enough for a status bar. */
+export function formatDaysLeft(days: number): string {
+ if (days <= 0) return "quota used up";
+ if (days < 1) return "<1d left";
+ return `~${Math.round(days)}d left`;
+}
+
 function describeFailure(f: FetchFailure): string {
  switch (f.kind) {
   case "noCredentials":
@@ -393,6 +429,13 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
   return `update ${time} (${tz})`;
  };
 
+ // Monthly-only: quota days left at the current pace, e.g. "~18d left".
+ const monthEta = (m: UsageMeter): string | null => {
+  if (m.kind !== "product_period" || config.showEstimate === false) return null;
+  const days = daysLeftEstimate(m.percent, m.resetsAt);
+  return days === null ? null : formatDaysLeft(days);
+ };
+
  const renderStatus = (ctx: UiCtx): void => {
   const creds = resolvedCreds();
   const apiKey = resolvedApiKey();
@@ -410,8 +453,8 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
   }
   const parts = meters.map((m) => {
    if (config.compact) return `${METER_SHORT[m.kind]} ${m.percent}%`;
-   const cd = countdown(m.resetsAt);
-   return `${METER_SHORT[m.kind]} ${m.percent}%${cd ? ` (${cd})` : ""}`;
+   const detail = [countdown(m.resetsAt), monthEta(m)].filter(Boolean).join(" / ");
+   return `${METER_SHORT[m.kind]} ${m.percent}%${detail ? ` (${detail})` : ""}`;
   });
   let text = `OpenCode Go: ${parts.join(" · ")}`;
   if (!config.compact && lastFetchedAt) text += ` · ${fmtUpdate(lastFetchedAt)}`;
@@ -437,8 +480,8 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
    lines.push("Loading…");
   } else {
    for (const m of meters) {
-    const cd = countdown(m.resetsAt);
-    lines.push(`${METER_LABEL[m.kind].padEnd(10)} ${bar(m.percent, 10)}  ${m.percent}%${cd ? ` · ${cd}` : ""}`);
+    const detail = [countdown(m.resetsAt), monthEta(m)].filter(Boolean).join(" / ");
+    lines.push(`${METER_LABEL[m.kind].padEnd(10)} ${bar(m.percent, 10)}  ${m.percent}%${detail ? ` · ${detail}` : ""}`);
    }
   }
   if (lastFetchedAt) lines.push(fmtUpdate(lastFetchedAt));
@@ -491,7 +534,7 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
 
  pi.registerCommand("opencode-go", {
   description:
-   "Show OpenCode Go usage. Subcommands: --connect <wrk> <cookie> | --workspace <id> | --cookie <v> | --disconnect | --refresh | --compact [on|off] | --json",
+   "Show OpenCode Go usage. Subcommands: --connect <wrk> <cookie> | --workspace <id> | --cookie <v> | --disconnect | --refresh | --compact [on|off] | --estimate [on|off] | --json",
   handler: async (args, ctx) => {
    const tokens = args.trim().split(/\s+/).filter(Boolean);
    const sub = tokens[0];
@@ -588,7 +631,16 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
     return;
    }
 
-   if (sub === "--refresh") {
+   if (sub === "--estimate") {
+   const arg = rest[0];
+   config.showEstimate = arg ? !(arg === "off" || arg === "false") : config.showEstimate === false;
+   await saveConfig(config);
+   renderStatus(ctx);
+   ctx.ui.notify(`Usage estimate ${config.showEstimate === false ? "off" : "on"}`, "info");
+   return;
+  }
+
+  if (sub === "--refresh") {
     await refresh(ctx);
     renderReport(ctx);
     return;

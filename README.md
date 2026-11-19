@@ -9,14 +9,14 @@ with a live status bar and a `/opencode-go` report widget.
 ![Status bar showing OpenCode Go usage](assets/pi-opencode-go-usage.png)
 
 ```
-Status bar:  Go 5h 62% · wk 31% · mo 44%
+Status bar:  Go 5h 62% · wk 31% · mo 44% (12d 0h / ~15d left)
 
 Report widget:
   OpenCode Go Usage
   Workspace: wrk_xxxxxxxxxxxxxxxxxxxxxxxx
   Rolling 5h ██████░░░░  62% · 1h 12m
   Weekly     ███░░░░░░░  31% · 3d 4h
-  Monthly    ████░░░░░░  44% · 12d 0h
+  Monthly    ████░░░░░░  44% · 12d 0h / ~15d left
   Updated 2:32:05 PM  (time format follows your locale)
 ```
 
@@ -33,8 +33,13 @@ GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
 ```
 
 This extension calls that endpoint with your OpenCode API key and derives the
-three percentages plus reset countdowns. It reports **percentages and countdowns
-only** — it does not spend screen space on dollar figures.
+three percentages plus reset countdowns. It reports **percentages, countdowns,
+and (for the monthly meter) an estimate of days of quota left** at your average
+pace so far — it does not spend screen space on dollar figures.
+
+For the monthly meter the countdown is followed by `/` and the estimate, e.g.
+`12d 0h / ~15d left`: at the current pace the quota lasts about 15 more days.
+Hide it with `/opencode-go --estimate off`.
 
 The older console-cookie mechanism (`/console/api/go/status`) is still supported
 as a fallback for users without an API key.
@@ -111,6 +116,7 @@ lives (default `~/.omp/agent/opencode-go-usage.json`).
 | `/opencode-go --disconnect`             | Forget all credentials                                       |
 | `/opencode-go --refresh`                | Fetch again now                                               |
 | `/opencode-go --compact [on\|off]`      | Toggle compact status bar (`Go: 5h 0% · wk 2% · mo 2%`)       |
+| `/opencode-go --estimate [on\|off]`     | Show/hide the monthly days-left estimate                     |
 | `/opencode-go --json`                   | Export report to `~/.omp/agent/opencode-go-usage-report.json` |
 
 Usage refreshes automatically every 5 minutes.
