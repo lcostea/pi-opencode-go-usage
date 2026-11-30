@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/pi-opencode-go-usage?color=cb0000)](https://www.npmjs.com/package/pi-opencode-go-usage) [![pi package](https://img.shields.io/badge/pi-package-7a5cff)](https://pi.dev/packages/pi-opencode-go-usage) [![license MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**[简体中文](README.zh-CN.md) · English**
+This repository is a fork of [Dakai/pi-opencode-go-usage](https://github.com/Dakai/pi-opencode-go-usage).
 
 Track OpenCode Go usage limits — **rolling 5-hour, weekly, and monthly** — in-session
 with a live status bar and a `/opencode-go` report widget.
@@ -22,7 +22,8 @@ Report widget:
 
 ## Why this exists
 
-OpenCode Go publishes a usage endpoint that accepts an API key:
+OpenCode Go publishes a usage endpoint that accepts an OpenCode API key or
+the OpenCode Console OAuth session token:
 
 ```
 GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
@@ -32,7 +33,7 @@ GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
       monthly:  { status, percent, resetsAt } } }
 ```
 
-This extension calls that endpoint with your OpenCode API key and derives the
+This extension calls that endpoint with your OpenCode credential and derives the
 three percentages plus reset countdowns. It reports **percentages, countdowns,
 and (for the monthly meter) an estimate of days of quota left** at your average
 pace so far — it does not spend screen space on dollar figures.
@@ -63,9 +64,17 @@ Preferred: an OpenCode API key. Resolve it from (first non-empty wins):
 1. `OPENCODE_GO_API_KEY`
 2. `OPENCODE_API_KEY`
 3. `OPENCODE_ZEN_API_KEY`
-4. `~/.local/share/opencode/auth.json` → `opencode-go.key` / `opencode.key`
+4. A key saved with `/opencode-go --connect <api-key>` (or `--api-key <key>`)
+5. The OpenCode Console OAuth session token from
+   `~/.local/share/opencode-console/credential.json`, written by
+   `npx @opencode/console login` and refreshed by the Console
+6. `~/.local/share/opencode/auth.json` → `opencode-go.key` / `opencode.key`
 
-If you use the OpenCode CLI, the key is already there — nothing to configure.
+If you use the OpenCode CLI or signed in through OpenCode Console, the
+credential is already there — nothing to configure. The Console OAuth token is
+read fresh on every fetch, so the Console's token rotation is picked up. It is
+preferred over the CLI-stored keys, which can be stale and expired after an
+OAuth sign-in.
 
 Or save one explicitly:
 
@@ -101,7 +110,10 @@ different cookie name, or several at once, pass a full cookie pair:
 Env vars **take precedence** over the saved file: while they are set, `--connect` /
 `--cookie` save but have no effect (the command warns when it detects this). Unset
 them, or export the new value. `OPENCODE_GO_CONFIG_PATH` overrides where the file
-lives (default `~/.omp/agent/opencode-go-usage.json`).
+lives (default `~/.omp/agent/opencode-go-usage.json`). The credential files are
+overridable too: `OPENCODE_GO_CONSOLE_CREDENTIAL_PATH` and
+`OPENCODE_GO_AUTH_JSON_PATH` (defaults: `~/.local/share/opencode-console/credential.json`
+and `~/.local/share/opencode/auth.json`).
 
 ## Commands
 
@@ -125,7 +137,7 @@ Usage refreshes automatically every 5 minutes.
 
 | Status text                           | Meaning                        | Fix                           |
 | ------------------------------------- | ------------------------------ | ----------------------------- |
-| `Session expired`                     | The API key/console session lapsed | Reconnect with a fresh key/cookie |
+| `Session expired`                     | The API key/console session lapsed | Reconnect with a fresh key/cookie, or run `npx @opencode/console login` |
 | `No Go subscription on this workspace`| The console reports no Go plan | Check the workspace           |
 | `Console API response unrecognised`   | The console API changed shape  | Update the parser             |
 | `Network error` / `Request timed out` | Transient                      | Retry                         |

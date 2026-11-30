@@ -5,7 +5,8 @@
 
 ## What it does
 
-OpenCode Go publishes a usage endpoint that takes an API key:
+OpenCode Go publishes a usage endpoint that takes an OpenCode API key or the
+OpenCode Console OAuth session token as a bearer credential:
 
 ```
 GET https://opencode.ai/zen/go/v1/usage      header: Authorization: Bearer <api-key>
@@ -61,15 +62,22 @@ from `~/.omp/plugins/node_modules` when omp loads the plugin.
 - Single extension file; no build, no runtime deps. Bun globals (`fetch`, `setInterval`,
   `AbortController`) and `node:*` builtins only.
 - Pure logic (`parseGoStatus`, `fetchUsageApiKey`, `fetchUsage`, `bar`, `countdown`,
-  `daysLeftEstimate`) is exported from the extension module so tests import it
-  without running the factory.
+  `daysLeftEstimate`, `consoleSessionToken`, `storedOpenCodeKey`) is exported from the
+  extension module so tests import it without running the factory.
 - Credentials, preferred: API key from `OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`,
-  `OPENCODE_ZEN_API_KEY`, or `~/.local/share/opencode/auth.json` (`opencode-go.key` /
-  `opencode.key`). Legacy fallback: `OPENCODE_GO_WORKSPACE_ID` +
+  `OPENCODE_ZEN_API_KEY`, a key saved with `--connect`/`--api-key`, the OpenCode
+  Console OAuth session token from `~/.local/share/opencode-console/credential.json`
+  (read fresh per fetch, so Console token rotation is picked up), or
+  `~/.local/share/opencode/auth.json` (`opencode-go.key` / `opencode.key`). The
+  Console token outranks the auth.json keys, which can be stale after an OAuth
+  sign-in. Legacy fallback: `OPENCODE_GO_WORKSPACE_ID` +
   `OPENCODE_GO_AUTH_COOKIE`. `/opencode-go --connect <api-key>` (or
   `--connect <wrk> <cookie>`) persists to `~/.omp/agent/opencode-go-usage.json`
   (mode 0600), overridable with `OPENCODE_GO_CONFIG_PATH` (the test suite uses this so
-  it never writes the real file). Env vars win over the saved file, so
+  it never writes the real file). The credential files are overridable too:
+  `OPENCODE_GO_CONSOLE_CREDENTIAL_PATH`, `OPENCODE_GO_AUTH_JSON_PATH` (also pinned to
+  scratch files in the tests, so the suite stays green on machines with real
+  credentials). Env vars win over the saved file, so
   `--connect`/`--cookie`/`--api-key`/`--disconnect` warn when they are shadowed. The
   cookie may be a bare value (sent as `__Host-console_session=<value>`) or a full
   `name=value; name2=value2` string.
@@ -93,7 +101,7 @@ fetchUsage("<wrk_…>", "<session-cookie>").then(console.log, e => console.log(e
 
 ```bash
 omp plugin link /path/to/pi-opencode-go-usage   # local dev
-omp plugin install github:Dakai/pi-opencode-go-usage   # from this repo
+omp plugin install github:lcostea/pi-opencode-go-usage   # from this repo
 pi install npm:pi-opencode-go-usage   # published package
 ```
 
@@ -110,5 +118,5 @@ equals `v<package.json version>`, and publishes to npm. It prefers npm **trusted
 publishing** (OIDC, `id-token: write`; configure GitHub as the trusted publisher for
 `pi-opencode-go-usage` on npmjs.com) and falls back to an `NPM_TOKEN` repository
 secret when one is set. GitHub-installed copies track the repo, so they need no
-npm step — `omp plugin install github:Dakai/pi-opencode-go-usage --force` refreshes
+npm step — `omp plugin install github:lcostea/pi-opencode-go-usage --force` refreshes
 them.

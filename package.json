@@ -16,16 +16,15 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dakai/pi-opencode-go-usage.git"
+    "url": "git+https://github.com/lcostea/pi-opencode-go-usage.git"
   },
-  "homepage": "https://github.com/Dakai/pi-opencode-go-usage#readme",
+  "homepage": "https://github.com/lcostea/pi-opencode-go-usage#readme",
   "bugs": {
-    "url": "https://github.com/Dakai/pi-opencode-go-usage/issues"
+    "url": "https://github.com/lcostea/pi-opencode-go-usage/issues"
   },
   "files": [
     "extensions",
     "README.md",
-    "README.zh-CN.md",
     "LICENSE"
   ],
   "peerDependencies": {
@@ -40,6 +39,6 @@
     "extensions": [
       "./extensions/opencode-go-usage.ts"
     ],
-    "image": "https://raw.githubusercontent.com/Dakai/pi-opencode-go-usage/main/assets/pi-opencode-go-usage.png"
+    "image": "https://raw.githubusercontent.com/lcostea/pi-opencode-go-usage/main/assets/pi-opencode-go-usage.png"
   }
 }
