@@ -24,7 +24,7 @@
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type MeterKind = "five_hour" | "calendar_week" | "product_period";
@@ -100,6 +100,50 @@ async function loadConfig(): Promise<Config> {
   return JSON.parse(await fs.readFile(path, "utf8")) as Config;
  } catch {
   return {};
+ }
+}
+
+/** Resolved per call so tests can redirect them away from the real home. */
+function consoleCredentialPath(): string {
+ return (
+  process.env.OPENCODE_GO_CONSOLE_CREDENTIAL_PATH ??
+  join(homedir(), ".local", "share", "opencode-console", "credential.json")
+ );
+}
+
+function openCodeAuthPath(): string {
+ return (
+  process.env.OPENCODE_GO_AUTH_JSON_PATH ?? join(homedir(), ".local", "share", "opencode", "auth.json")
+ );
+}
+
+/**
+ * OpenCode Console signs in with OAuth and keeps a rotating session token in
+ * its credential store. The usage API accepts that token as a bearer key, so
+ * fall back to it when no API key is configured. Read fresh per call: the
+ * Console rotates the token and this picks up the new value.
+ */
+export function consoleSessionToken(): string | null {
+ try {
+  const cred = JSON.parse(readFileSync(consoleCredentialPath(), "utf8")) as { access?: string };
+  const token = (cred.access ?? "").trim();
+  return token || null;
+ } catch {
+  return null;
+ }
+}
+
+/** Keys the OpenCode CLI stores in its auth file; can be stale after an OAuth sign-in. */
+export function storedOpenCodeKey(): string | null {
+ try {
+  const auth = JSON.parse(readFileSync(openCodeAuthPath(), "utf8")) as Record<string, { key?: string } | undefined>;
+  for (const id of ["opencode-go", "opencode"]) {
+   const key = (auth[id]?.key ?? "").trim();
+   if (key) return key;
+  }
+  return null;
+ } catch {
+  return null;
  }
 }
 
@@ -393,7 +437,7 @@ export default function opencodeGoUsage(pi: ExtensionAPI): void {
    config.apiKey ??
    ""
   ).trim();
-  return key || null;
+  return key || consoleSessionToken() || storedOpenCodeKey();
  };
 
  const resolvedCreds = (): { workspaceId: string; authCookie: string } | null => {

@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bar, countdown, daysLeftEstimate, fetchUsage, formatDaysLeft, parseGoStatus } from "../extensions/opencode-go-usage";
+import {
+  bar,
+  consoleSessionToken,
+  countdown,
+  daysLeftEstimate,
+  fetchUsage,
+  formatDaysLeft,
+  parseGoStatus,
+  storedOpenCodeKey,
+} from "../extensions/opencode-go-usage";
 import opencodeGoUsage from "../extensions/opencode-go-usage";
 
 // Shape of GET /console/api/go/status: micro-cents are bigints, so they arrive
@@ -110,6 +119,42 @@ test("fetchUsage surfaces an expired session and an unsubscribed workspace", asy
     await expect(fetchUsage("wrk_01TEST", "fresh")).rejects.toMatchObject({ kind: "noPayload" });
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test("consoleSessionToken reads the Console credential store", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "opencode-go-usage-test-"));
+  const credFile = join(dir, "credential.json");
+  process.env.OPENCODE_GO_CONSOLE_CREDENTIAL_PATH = credFile;
+  try {
+    await writeFile(credFile, JSON.stringify({ access: " st_token_123 " }));
+    expect(consoleSessionToken()).toBe("st_token_123");
+    process.env.OPENCODE_GO_CONSOLE_CREDENTIAL_PATH = join(dir, "missing.json");
+    expect(consoleSessionToken()).toBeNull();
+    await writeFile(credFile, JSON.stringify({ access: "   " }));
+    process.env.OPENCODE_GO_CONSOLE_CREDENTIAL_PATH = credFile;
+    expect(consoleSessionToken()).toBeNull();
+  } finally {
+    delete process.env.OPENCODE_GO_CONSOLE_CREDENTIAL_PATH;
+  }
+});
+
+test("storedOpenCodeKey prefers opencode-go and falls back to opencode", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "opencode-go-usage-test-"));
+  const authFile = join(dir, "auth.json");
+  process.env.OPENCODE_GO_AUTH_JSON_PATH = authFile;
+  try {
+    await writeFile(authFile, JSON.stringify({ opencode: { key: "k_opencode" } }));
+    expect(storedOpenCodeKey()).toBe("k_opencode");
+    await writeFile(
+      authFile,
+      JSON.stringify({ "opencode-go": { key: " k_go " }, opencode: { key: "k_opencode" } }),
+    );
+    expect(storedOpenCodeKey()).toBe("k_go");
+    process.env.OPENCODE_GO_AUTH_JSON_PATH = join(dir, "missing.json");
+    expect(storedOpenCodeKey()).toBeNull();
+  } finally {
+    delete process.env.OPENCODE_GO_AUTH_JSON_PATH;
   }
 });
 
@@ -225,8 +270,19 @@ test("factory registers lifecycle handlers and the slash command", () => {
 });
 
 test("command handler renders 'not connected' without credentials", async () => {
-  delete process.env.OPENCODE_GO_WORKSPACE_ID;
-  delete process.env.OPENCODE_GO_AUTH_COOKIE;
+  const dir = await mkdtemp(join(tmpdir(), "opencode-go-usage-test-"));
+  const savedEnv: Record<string, string | undefined> = {};
+  const unsetNames = [
+    "OPENCODE_GO_WORKSPACE_ID",
+    "OPENCODE_GO_AUTH_COOKIE",
+    "OPENCODE_GO_API_KEY",
+    "OPENCODE_API_KEY",
+    "OPENCODE_ZEN_API_KEY",
+  ];
+  const scratchNames = ["OPENCODE_GO_CONFIG_PATH", "OPENCODE_GO_CONSOLE_CREDENTIAL_PATH", "OPENCODE_GO_AUTH_JSON_PATH"];
+  for (const name of [...unsetNames, ...scratchNames]) savedEnv[name] = process.env[name];
+  for (const name of unsetNames) delete process.env[name];
+  for (const name of scratchNames) process.env[name] = join(dir, `${name}.json`);
   const { pi, state } = mockPi();
   opencodeGoUsage(pi as never);
   const widgets: string[][] = [];
@@ -239,10 +295,17 @@ test("command handler renders 'not connected' without credentials", async () => 
       notify: () => { },
     },
   };
-  await (state.command!.options.handler as (a: string, c: unknown) => Promise<void>)("", ctx);
-  expect(widgets[0][0]).toBe("OpenCode Go Usage");
-  expect(widgets[0].join("\n")).toContain("Not connected");
-  expect(statuses[0][1]).toContain("not connected");
+  try {
+    await (state.command!.options.handler as (a: string, c: unknown) => Promise<void>)("", ctx);
+    expect(widgets[0][0]).toBe("OpenCode Go Usage");
+    expect(widgets[0].join("\n")).toContain("Not connected");
+    expect(statuses[0][1]).toContain("not connected");
+  } finally {
+    for (const [name, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
 
 test("saving credentials warns while env vars shadow them", async () => {

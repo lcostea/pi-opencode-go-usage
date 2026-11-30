@@ -19,7 +19,7 @@
 
 ## 为什么需要它
 
-OpenCode Go 提供了一个接受 API key 的用量接口：
+OpenCode Go 提供了一个接受 OpenCode API key 或 OpenCode Console OAuth 会话令牌的用量接口：
 
 ```
 GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
@@ -29,7 +29,7 @@ GET https://opencode.ai/zen/go/v1/usage     (Authorization: Bearer <api-key>)
       monthly:  { status, percent, resetsAt } } }
 ```
 
-本扩展用你的 OpenCode API key 调用该接口，推导出三个百分比与重置倒计时。
+本扩展用你的 OpenCode 凭据调用该接口，推导出三个百分比与重置倒计时。
 它**只报告百分比、倒计时，以及每月额度的剩余天数估算** —— 不占用界面展示金额。
 
 每月额度会在倒计时后用 `/` 附上按当前平均速度估算的可用天数，例如
@@ -58,9 +58,15 @@ omp plugin link /path/to/pi-opencode-go-usage
 1. `OPENCODE_GO_API_KEY`
 2. `OPENCODE_API_KEY`
 3. `OPENCODE_ZEN_API_KEY`
-4. `~/.local/share/opencode/auth.json` → `opencode-go.key` / `opencode.key`
+4. `/opencode-go --connect <api-key>`（或 `--api-key <key>`）保存的 key
+5. OpenCode Console 的 OAuth 会话令牌：
+   `~/.local/share/opencode-console/credential.json`，
+   由 `npx @opencode/console login` 写入、Console 自动刷新
+6. `~/.local/share/opencode/auth.json` → `opencode-go.key` / `opencode.key`
 
-如果你使用 OpenCode CLI，key 已经在里面了 —— 无需配置。
+如果你使用 OpenCode CLI 或通过 OpenCode Console 登录，凭据已经就位 —— 无需配置。
+Console OAuth 令牌每次抓取时重新读取，Console 的令牌轮换会被自动跟上。它优先于
+CLI 存储的 key：OAuth 登录后 CLI 的 key 可能已过期失效。
 
 也可以显式保存：
 
@@ -96,6 +102,8 @@ export OPENCODE_GO_AUTH_COOKIE='…'
 环境变量**优先于**保存的文件：只要它们已设置，`--connect` / `--cookie` 会保存但不生效
 （命令检测到这种情况时会给出警告）。请取消设置，或导出新的值。
 `OPENCODE_GO_CONFIG_PATH` 可覆盖配置文件位置（默认 `~/.omp/agent/opencode-go-usage.json`）。
+凭据文件也可覆盖：`OPENCODE_GO_CONSOLE_CREDENTIAL_PATH` 与 `OPENCODE_GO_AUTH_JSON_PATH`
+（默认 `~/.local/share/opencode-console/credential.json` 与 `~/.local/share/opencode/auth.json`）。
 
 ## 命令
 
@@ -119,7 +127,7 @@ export OPENCODE_GO_AUTH_COOKIE='…'
 
 | 状态文本                                | 含义                    | 修复                           |
 | ------------------------------------- | -------------------------- | ----------------------------- |
-| `Session expired`                     | API key/控制台会话已过期  | 用新 key/cookie 重新连接 |
+| `Session expired`                     | API key/控制台会话已过期  | 用新 key/cookie 重新连接，或运行 `npx @opencode/console login` |
 | `No Go subscription on this workspace`| 该工作区没有 Go 订阅 | 检查工作区 |
 | `Console API response unrecognised`   | 接口结构已变更 | 更新解析器             |
 | `Network error` / `Request timed out` | 瞬时错误                  | 重试                         |
