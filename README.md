@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/pi-opencode-go-usage?color=cb0000)](https://www.npmjs.com/package/pi-opencode-go-usage) [![pi package](https://img.shields.io/badge/pi-package-7a5cff)](https://pi.dev/packages/pi-opencode-go-usage) [![license MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**[简体中文](README.zh-CN.md) · English**
+This repository is a fork of [Dakai/pi-opencode-go-usage](https://github.com/Dakai/pi-opencode-go-usage).
 
 Track OpenCode Go usage limits — **rolling 5-hour, weekly, and monthly** — in-session
 with a live status bar and a `/opencode-go` report widget.
